@@ -10,7 +10,7 @@ from a single process.
 
 | Concern           | Choice                                                            |
 | ----------------- | ----------------------------------------------------------------- |
-| Runtime           | Node.js 24 (strips TypeScript types natively — no build step)      |
+| Runtime           | Node.js 24 (strips TypeScript types natively; no build needed to run from source) |
 | Web framework     | Express 5                                                          |
 | ORM               | Prisma 8 (`@prisma/orm-postgres`)                                 |
 | Database          | PostgreSQL (managed Prisma Postgres)                              |
@@ -21,8 +21,9 @@ from a single process.
 ## Requirements
 
 - **Node.js 24 or newer.** The Prisma client lives in `src/prisma/db.ts` and is imported
-  directly from JavaScript. Node 24 removes the TypeScript types at load time, so there
-  is no compile step and no `tsc` in the pipeline.
+  directly from JavaScript. Node 24 removes the TypeScript types at load time, so
+  running from source needs no compile step and there is no `tsc` in the pipeline. Only
+  the Prisma Compute deploy uses a build (`npm run build`, with esbuild).
 - A PostgreSQL database you can reach over the network.
 
 ## Getting started
@@ -45,7 +46,7 @@ The server listens on <http://localhost:8080> and serves the frontend from there
 
 ### Environment variables
 
-Both variables are required. The app reads them from `.env` locally, or from the real
+`DATABASE_URL` and `JWT_SECRET` are required. The app reads them from `.env` locally, or from the real
 process environment when deployed.
 
 | Variable       | Description                                                                 |
@@ -53,6 +54,7 @@ process environment when deployed.
 | `DATABASE_URL` | PostgreSQL connection string, e.g. `postgres://user:password@host:5432/dbname` |
 | `JWT_SECRET`   | Long random string used to sign and verify JWTs                             |
 | `PORT`         | Optional. Defaults to `8080`.                                               |
+| `DATABASE_URL_TEST` | Only for `npm test`. A separate test database; never the development or production one |
 
 Create the file by hand:
 
@@ -70,7 +72,9 @@ JWT_SECRET="replace-me-with-a-long-random-string"
 | Script                 | What it does                                              |
 | ---------------------- | --------------------------------------------------------- |
 | `npm run dev`          | Starts the server with `--watch` and loads `.env`          |
-| `npm start`            | Starts the server without watching (used in Docker)        |
+| `npm run build`        | Bundles the app into `dist/` for Prisma Compute            |
+| `npm start`            | Runs the build output (`dist/server.mjs`) without loading `.env`; run `npm run build` first |
+| `npm test`             | Runs the API tests in `test/` against `DATABASE_URL_TEST`  |
 | `npm run contract:emit`| Regenerates the Prisma 8 artifacts from the contract       |
 
 ## Prisma 8 notes
@@ -78,7 +82,7 @@ JWT_SECRET="replace-me-with-a-long-random-string"
 Prisma 8 is contract-first and no longer generates a client into `node_modules`.
 
 - The data model lives in [`src/prisma/contract.prisma`](src/prisma/contract.prisma).
-- [`src/prisma/db.ts`](src/prisma/db.ts) builds the client with `postgres<Contract>(...)`
+- [`src/prisma/db.ts`](src/prisma/db.ts) builds the client with `postgres({ contract, url })`
   from `@prisma/orm-postgres/runtime` and exports it as `db`. Every route imports `db`
   from there.
 - Queries are reached through `db.orm.<namespace>.<Model>`, for example
@@ -123,7 +127,7 @@ accepted for backward compatibility, for now.
 
 | Method   | Endpoint         | Auth | Body                          | Success | Notes                                |
 | -------- | ---------------- | ---- | ----------------------------- | ------- | ------------------------------------ |
-| `POST`   | `/auth/register` | No   | `{ username, password }`      | `201`   | Also creates the user's first todo   |
+| `POST`   | `/auth/register` | No   | `{ username, password }`      | `201`   | Returns `{ token }`; also creates the user's first todo |
 | `POST`   | `/auth/login`    | No   | `{ username, password }`      | `200`   | Returns `{ token }`                  |
 | `GET`    | `/todos`         | Yes  | —                             | `200`   | Returns only the caller's todos      |
 | `POST`   | `/todos`         | Yes  | `{ task, dueDate? }`          | `200`   | Creates a todo for the caller        |
@@ -144,7 +148,8 @@ trimmed on both endpoints; the password never is). Register also checks lengths:
 and `Password is too long (max 72 bytes)`. Login does not check lengths, so older accounts
 can still sign in.
 
-Both auth endpoints return `404` for invalid credentials and `503` if the database call
+Login returns `404` for invalid credentials, and register returns `409` with
+`Username already taken` if the username exists. Both return `503` if the database call
 fails. Requests to `/todos` without a valid token get `401`.
 
 ## Docker
@@ -166,25 +171,64 @@ the container environment to match the published port.
 > Dockerfile (Render, Railway, Fly.io, Cloud Run, App Runner, and so on). Those platforms
 > build the image for you, so no local Docker installation is needed.
 
+## SpecPilot workflows
+
+Three GitHub Actions workflows use Claude, through the
+[SpecPilot plugin](https://github.com/peter-85/spec-pilot), to turn issues into specs and
+to review pull requests against them.
+
+| Workflow | Runs when | What it does |
+| -------- | --------- | ------------ |
+| [`specpilot-spec.yml`](.github/workflows/specpilot-spec.yml) | An issue gets the `specpilot` label | Writes `specs/issue-<n>.md` on branch `specpilot/issue-<n>` and posts the open questions on the issue |
+| [`specpilot-revise.yml`](.github/workflows/specpilot-revise.yml) | The owner, a member or a collaborator adds a comment to an issue labeled `spec:needs-input` | Applies the answers to the spec and posts what changed |
+| [`specpilot-review.yml`](.github/workflows/specpilot-review.yml) | A pull request from a `specpilot/` branch is opened, updated or reopened | Reviews the code against the spec and comments on the pull request |
+
+To write a spec for an issue:
+
+1. Optional: add the `model:haiku` label to use Haiku instead of Sonnet. It applies to the
+   spec and revise workflows; reviews always use Sonnet.
+2. Add the `specpilot` label. When the spec is ready, the label is replaced by
+   `spec:needs-input`, or by `spec:approved` if no blocking questions remain.
+3. Answer the open questions in one new comment, for example
+   `Q1: accept proposed. Q2: reject with 400.` Editing an existing comment does not start
+   a run. While the issue has `spec:needs-input`, every new comment from someone with
+   access starts a paid run.
+4. When no blocking questions remain, the label changes to `spec:approved`.
+
+Each run shows its model, cost, number of turns and duration on its Summary page in the
+Actions tab. The workflows need the `ANTHROPIC_API_KEY` repository secret, and the labels
+must exist in the repository.
+
 ## Project structure
 
 ```
 ├── Dockerfile              # production image
 ├── docker-compose.yml      # local container run, reads .env
+├── module.mjs              # Prisma Compute deploy declaration
 ├── prisma.config.ts        # points the Prisma CLI at the contract and the database
 ├── tsconfig.json           # type hints for editors; Node strips the types at runtime
 ├── migrations/             # Prisma 8 contract snapshots and refs
+├── .github/workflows/      # tests, deploys and the SpecPilot workflows
+├── scripts/
+│   └── build.mjs           # esbuild bundle for Prisma Compute
+├── specs/                  # SpecPilot specs, one per issue
+├── test/
+│   └── api.test.js         # API tests
 ├── public/
 │   ├── index.html          # static frontend served by the API
 │   ├── styles.css
 │   └── fanta.css
 └── src/
-    ├── server.js           # Express app, static assets, route mounting
+    ├── app.js              # Express app, static assets, route mounting
+    ├── server.js           # starts the app (listen)
+    ├── service.mts         # Prisma Compute service and its database
     ├── middleware/
     │   └── authMiddleware.js   # verifies the JWT and loads the user
     ├── routes/
     │   ├── authRoutes.js       # register and login
     │   └── todoRoutes.js       # todo CRUD, scoped to the current user
+    ├── utils/
+    │   └── dueDate.js
     └── prisma/
         ├── contract.prisma     # data model (source of truth)
         ├── contract.json       # generated from the contract
