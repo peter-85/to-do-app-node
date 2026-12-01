@@ -3,6 +3,8 @@ name: SpecPilot revise
 # When someone with write access replies on an issue labeled spec:needs-input:
 # apply their answers to specs/issue-<n>.md on branch specpilot/issue-<n>,
 # post what changed, and switch the label to spec:approved when nothing blocks.
+# Uses Sonnet by default; add the "model:haiku" label to the issue to run on
+# Haiku instead.
 
 on:
   issue_comment:
@@ -69,7 +71,7 @@ jobs:
             ${{ github.event.comment.body }}
             ---
           claude_args: |
-            --model claude-sonnet-5-5
+            --model ${{ contains(github.event.issue.labels.*.name, 'model:haiku') && 'claude-haiku-5-5' || 'claude-sonnet-5-5' }}
             --max-turns 20
             --allowedTools "Read,Grep,Glob,Write,Edit"
 
@@ -117,6 +119,10 @@ jobs:
           # 3. The spec was revised: commit, push, report, and update the label.
           git add "$SPEC"
           git commit -m "docs(spec): revise spec for #${ISSUE} with answers"
+          # claude-code-action points git at a GitHub App token that it revokes
+          # when it finishes, so push with the workflow's own token instead.
+          git config --unset-all http.https://github.com/.extraheader || true
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
           git push origin "$BRANCH"
 
           QUESTIONS=$(awk '/^## Open questions/{f=1; next} /^## /{f=0} f' "$SPEC")
