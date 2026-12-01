@@ -1,0 +1,139 @@
+name: SpecPilot revise
+
+# When someone with write access replies on an issue labeled spec:needs-input:
+# apply their answers to specs/issue-<n>.md on branch specpilot/issue-<n>,
+# post what changed, and switch the label to spec:approved when nothing blocks.
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  issues: write
+  id-token: write
+
+concurrency:
+  group: specpilot-issue-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  revise:
+    if: >-
+      !github.event.issue.pull_request &&
+      contains(github.event.issue.labels.*.name, 'spec:needs-input') &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GITHUB_TOKEN: ${{ github.token }} # for the plugin's MCP server
+      GH_TOKEN: ${{ github.token }} # for the gh CLI
+      ISSUE: ${{ github.event.issue.number }}
+      BRANCH: specpilot/issue-${{ github.event.issue.number }}
+      OUT: .specpilot-out
+    steps:
+      - name: Check out the spec branch
+        uses: actions/checkout@v4
+        with:
+          ref: specpilot/issue-${{ github.event.issue.number }}
+          fetch-depth: 0
+
+      - name: Prepare
+        run: |
+          git config user.name "specpilot[bot]"
+          git config user.email "specpilot@users.noreply.github.com"
+          mkdir -p "$OUT"
+          test -f "specs/issue-${ISSUE}.md" || { echo "No spec on $BRANCH."; exit 1; }
+
+      - name: Revise the spec
+        id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          plugin_marketplaces: "https://github.com/peter-85/spec-pilot.git"
+          plugins: "specpilot@specpilot"
+          prompt: |
+            /specpilot:revise-spec ${{ github.event.issue.number }} — the answers are in the issue comment below.
+
+            You are running in CI with no human present:
+            - Never ask questions in chat or wait for answers.
+            - If an answer is unclear or contradicts another answer, do not change the spec.
+              Instead write your question for the user to .specpilot-out/clarify.md and stop.
+            - Otherwise, after revising, write a short summary (3–6 bullet points) of what
+              changed in the spec to .specpilot-out/summary.md.
+            - Create or change only specs/issue-${{ github.event.issue.number }}.md and files in
+              .specpilot-out/. Do not touch any other file, and do not commit or push.
+
+            Issue comment with the answers:
+            ---
+            ${{ github.event.comment.body }}
+            ---
+          claude_args: |
+            --model claude-sonnet-5-5
+            --max-turns 20
+            --allowedTools "Read,Grep,Glob,Write,Edit"
+
+      - name: Report cost
+        if: always()
+        run: |
+          FILE="${{ steps.claude.outputs.execution_file }}"
+          if [ ! -f "$FILE" ]; then
+            echo "No execution file; see the Claude step's log for the result." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          jq -r '.[] | select(.type == "result") |
+            "### SpecPilot run cost\n\n| | |\n| --- | --- |\n| Cost | $\(.total_cost_usd) |\n| Turns | \(.num_turns) |\n| Duration | \(.duration_ms / 1000) s |"' \
+            "$FILE" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check that only the spec changed
+        run: |
+          SPEC="specs/issue-${ISSUE}.md"
+          other=$(git status --porcelain | grep -v " ${SPEC}$" | grep -v " ${OUT}/" || true)
+          if [ -n "$other" ]; then
+            echo "The agent changed files other than the spec:"
+            echo "$other"
+            exit 1
+          fi
+
+      - name: Publish the result
+        run: |
+          SPEC="specs/issue-${ISSUE}.md"
+          URL="${{ github.server_url }}/${{ github.repository }}/blob/${BRANCH}/${SPEC}"
+          COMMENT="$RUNNER_TEMP/comment.md"
+
+          # 1. The agent needs clarification: ask on the issue, keep the label.
+          if [ -f "$OUT/clarify.md" ]; then
+            { echo "**SpecPilot needs a clarification before revising the spec:**"; echo; cat "$OUT/clarify.md"; } > "$COMMENT"
+            gh issue comment "$ISSUE" --body-file "$COMMENT"
+            exit 0
+          fi
+
+          # 2. Nothing changed: say so, keep the label.
+          if git diff --quiet -- "$SPEC"; then
+            gh issue comment "$ISSUE" --body "SpecPilot didn't change the spec. Check that your reply answers its open questions, e.g. \`Q1: accept proposed.\`"
+            exit 0
+          fi
+
+          # 3. The spec was revised: commit, push, report, and update the label.
+          git add "$SPEC"
+          git commit -m "docs(spec): revise spec for #${ISSUE} with answers"
+          git push origin "$BRANCH"
+
+          QUESTIONS=$(awk '/^## Open questions/{f=1; next} /^## /{f=0} f' "$SPEC")
+          if grep -q '^Status: approved' "$SPEC"; then
+            STATUS="**Status: approved.** No blocking questions remain."
+            gh issue edit "$ISSUE" --remove-label spec:needs-input --add-label spec:approved
+          else
+            STATUS="**Status: draft.** Blocking questions remain; please answer them in another reply."
+          fi
+
+          {
+            echo "**SpecPilot revised the spec:** [${SPEC}](${URL})"
+            echo
+            [ -f "$OUT/summary.md" ] && cat "$OUT/summary.md" && echo
+            echo "$STATUS"
+            echo
+            echo "### Open questions"
+            echo "${QUESTIONS:-_None._}"
+          } > "$COMMENT"
+          gh issue comment "$ISSUE" --body-file "$COMMENT"
