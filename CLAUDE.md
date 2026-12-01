@@ -46,6 +46,16 @@ Required env (in `.env` locally): `DATABASE_URL`, `JWT_SECRET`. Optional: `PORT`
 - **Two separate databases.** Compute uses the Composer-managed `database` (production, plus a fresh one per preview branch); Render and local `.env` use the older "To do database". They share no data; apply each migration to the Render DB with `npx prisma db migrate`.
 - `src/prisma/db.ts` uses the Composer binding (`service.load().db.url`) whenever it exists, i.e. on Compute, even if a `DATABASE_URL` is set there (Composer pins it to `"-"` or leaves an older value). Without a binding (local, Docker, Render) it uses `DATABASE_URL`. Do not add `DATABASE_URL` in the Console; the name is reserved. `PORT` is exported by the platform. `JWT_SECRET` must be set as a platform environment variable (production and preview).
 
+## SpecPilot workflows
+
+`.github/workflows/specpilot-{spec,revise,review}.yml` run `claude-code-action` with the SpecPilot plugin: issue label `specpilot` → `specs/issue-<n>.md` on branch `specpilot/issue-<n>`; new comment on an issue labeled `spec:needs-input` → revised spec; PR from `specpilot/*` → review comment. When editing them:
+
+- **Reset git auth before any `git push` that follows `claude-code-action`.** The action points git at a GitHub App token and revokes it when it finishes, so a plain push fails with "Invalid username or token". Keep the `git config --unset-all` and `git remote set-url` lines before the push in the spec and revise workflows.
+- **The model is set in two places per file:** `--model` in `claude_args` and `MODEL` in the "Report cost" step. Change both. In spec and revise, the `model:haiku` label selects Haiku (default Sonnet); review always uses Sonnet.
+- "Report cost" reads `steps.claude.outputs.execution_file`, so the Claude step must keep `id: claude`. It must stay in the same job, because the file exists only on that runner.
+- In spec and revise, Claude may change only `specs/issue-<n>.md` (plus `.specpilot-out/` in revise). The "Check that only the spec changed" step fails the run otherwise, and the workflow does the commit and push.
+- `issues` and `issue_comment` workflows run from the default branch only, so changes to spec and revise take effect after merging. "Re-run jobs" uses the old workflow file; trigger a new event instead.
+
 ## Auth flow
 
 - `POST /auth/register` hashes the password with bcryptjs and, in one transaction, creates the user plus a default first todo; returns a JWT (`{ id }` payload, 1h expiry). A taken username (`sqlState` `23505`) returns **409** `{ message: "Username already taken" }`; other errors return 503.
