@@ -77,6 +77,8 @@ jobs:
 
       - name: Report cost
         if: always()
+        env:
+          MODEL: ${{ contains(github.event.issue.labels.*.name, 'model:haiku') && 'claude-haiku-5-5' || 'claude-sonnet-5-5' }}
         run: |
           FILE="${{ steps.claude.outputs.execution_file }}"
           if [ ! -f "$FILE" ]; then
@@ -84,7 +86,7 @@ jobs:
             exit 0
           fi
           jq -r '.[] | select(.type == "result") |
-            "### SpecPilot run cost\n\n| | |\n| --- | --- |\n| Cost | $\(.total_cost_usd) |\n| Turns | \(.num_turns) |\n| Duration | \(.duration_ms / 1000) s |"' \
+            "### SpecPilot run cost\n\n| | |\n| --- | --- |\n| Model | \(env.MODEL) |\n| Cost | $\(.total_cost_usd) |\n| Turns | \(.num_turns) |\n| Duration | \(.duration_ms / 1000) s |"' \
             "$FILE" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check that only the spec changed

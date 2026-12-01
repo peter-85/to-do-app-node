@@ -33,6 +33,7 @@ jobs:
           fetch-depth: 0
 
       - name: Review against the spec
+        id: claude
         uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -48,3 +49,17 @@ jobs:
             --model claude-sonnet-5-5
             --max-turns 20
             --allowedTools "Read,Grep,Glob,Task,Bash(git diff:*),Bash(git log:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*)"
+
+      - name: Report cost
+        if: always()
+        env:
+          MODEL: claude-sonnet-5-5 # keep in sync with --model above
+        run: |
+          FILE="${{ steps.claude.outputs.execution_file }}"
+          if [ ! -f "$FILE" ]; then
+            echo "No execution file; see the Claude step's log for the result." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          jq -r '.[] | select(.type == "result") |
+            "### SpecPilot run cost\n\n| | |\n| --- | --- |\n| Model | \(env.MODEL) |\n| Cost | $\(.total_cost_usd) |\n| Turns | \(.num_turns) |\n| Duration | \(.duration_ms / 1000) s |"' \
+            "$FILE" >> "$GITHUB_STEP_SUMMARY"
