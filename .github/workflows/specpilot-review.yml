@@ -37,6 +37,8 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # specpilot-implement.yml opens these PRs as the SpecPilot App.
+          allowed_bots: "specpilot-peter"
           plugin_marketplaces: "https://github.com/peter-85/spec-pilot.git"
           plugins: "specpilot@specpilot"
           prompt: |
