@@ -33,3 +33,20 @@ app.get("/", (req, res) => {
 app.use("/auth", authRoutes);
 // Apply the authentication middleware to all routes in todoRoutes
 app.use("/todos", authMiddleware, todoRoutes);
+
+// JSON error handler. Registered after the routes, so errors from any route or
+// middleware (including a malformed JSON body from express.json) end up here.
+// It never sends a stack trace or HTML.
+// Express recognises error handlers by their four arguments, so `next` must stay.
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+
+  const status = err.status ?? err.statusCode;
+  if (Number.isInteger(status) && status >= 400 && status < 500) {
+    const message = err.type === "entity.parse.failed" ? "Invalid JSON" : err.message;
+    return res.status(status).json({ message });
+  }
+
+  console.error(err);
+  res.status(500).json({ message: "Internal server error" });
+});
