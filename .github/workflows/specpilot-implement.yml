@@ -1,0 +1,156 @@
+name: SpecPilot implement
+
+# When an issue gets the "spec:approved" label: implement the spec on branch
+# specpilot/issue-<n> with the SpecPilot Agent SDK runner, re-run the tests,
+# push, and open a pull request as the SpecPilot GitHub App (so CI and the
+# SpecPilot review run on it).
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: specpilot-issue-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  implement:
+    if: github.event.label.name == 'spec:approved'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    # Same database setup as your existing test job. Copy its values if they differ.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: todo_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+
+    env:
+      ISSUE: ${{ github.event.issue.number }}
+      BRANCH: specpilot/issue-${{ github.event.issue.number }}
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/todo_test
+      DATABASE_URL_TEST: postgres://postgres:postgres@localhost:5432/todo_test
+      JWT_SECRET: test-secret
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      MODEL: ${{ contains(github.event.issue.labels.*.name, 'model:haiku') && 'claude-haiku-5-5' || 'claude-sonnet-5-5' }}
+
+    steps:
+      - name: Get a SpecPilot GitHub App token
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.SPECPILOT_APP_ID }}
+          private-key: ${{ secrets.SPECPILOT_APP_PRIVATE_KEY }}
+
+      - name: Check out the spec branch
+        uses: actions/checkout@v4
+        with:
+          ref: specpilot/issue-${{ github.event.issue.number }}
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }} # pushes as the App
+
+      - name: Check out the SpecPilot runner
+        uses: actions/checkout@v4
+        with:
+          repository: peter-85/spec-pilot
+          path: _specpilot
+
+      - name: Keep runner files out of the target repo
+        run: |
+          printf '_specpilot/\n.specpilot-out/\n' >> .git/info/exclude
+          git config user.name "specpilot[bot]"
+          git config user.email "specpilot@users.noreply.github.com"
+          grep -q '^Status: approved' "specs/issue-${ISSUE}.md" || { echo "Spec is not approved."; exit 1; }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: _specpilot/package.json
+
+      - name: Install the target app and prepare the database
+        run: |
+          npm ci
+          # Same migration command as the test job in prisma-deploy.yml:
+          npx prisma db migrate --db "$DATABASE_URL_TEST"
+
+      - name: Install the runner
+        working-directory: _specpilot
+        run: pnpm install --frozen-lockfile --filter "@spec-pilot/agent..."
+
+      - name: Implement the spec
+        id: implement
+        run: |
+          node _specpilot/agent/src/implement/run.ts \
+            --issue "$ISSUE" --repo "$GITHUB_WORKSPACE" \
+            --model "$MODEL" --max-turns 60 --max-budget 1
+
+      - name: Report cost
+        if: always()
+        run: |
+          RESULT=.specpilot-out/result.json
+          if [ -f "$RESULT" ]; then
+            jq -r '"### SpecPilot implement run\n\n| | |\n| --- | --- |\n| Model | \(.model) |\n| Outcome | \(.outcome) |\n| Cost | $\(.cost_usd) |\n| Turns | \(.turns) |\n| Duration | \(.duration_s) s |"' \
+              "$RESULT" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No result file; see the Implement step's log." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Check the changes
+        run: |
+          if [ -f .specpilot-out/blocked.md ]; then
+            echo "The agent stopped:"; cat .specpilot-out/blocked.md; exit 1
+          fi
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "Uncommitted changes left behind:"; git status --porcelain; exit 1
+          fi
+          forbidden=$(git diff --name-only "origin/${BRANCH}...HEAD" | grep -E '^(specs/|\.github/)' || true)
+          if [ -n "$forbidden" ]; then
+            echo "The agent changed protected files:"; echo "$forbidden"; exit 1
+          fi
+          test -n "$(git log --oneline "origin/${BRANCH}..HEAD")" || { echo "No commits were made."; exit 1; }
+
+      - name: Re-run the tests (trust, but verify)
+        run: npm test
+
+      - name: Push and open the pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          git push origin "$BRANCH"
+
+          TITLE=$(gh issue view "$ISSUE" --json title -q .title)
+          BODY="$RUNNER_TEMP/pr.md"
+          {
+            echo "Implements the approved spec [specs/issue-${ISSUE}.md](specs/issue-${ISSUE}.md)."
+            echo
+            echo "Closes #${ISSUE}"
+            echo
+            [ -f .specpilot-out/summary.md ] && cat .specpilot-out/summary.md && echo
+            if [ -f .specpilot-out/plan.md ]; then
+              echo "<details><summary>Agent's plan</summary>"; echo; cat .specpilot-out/plan.md; echo; echo "</details>"
+            fi
+          } > "$BODY"
+
+          PR_URL=$(gh pr create --base main --head "$BRANCH" --title "${TITLE} (#${ISSUE})" --body-file "$BODY")
+          gh issue comment "$ISSUE" --body "SpecPilot opened a pull request: ${PR_URL}"
+
+      - name: Tell the issue when it fails
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue comment "$ISSUE" --body "SpecPilot couldn't finish implementing this spec. See the run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
