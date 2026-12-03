@@ -30,6 +30,15 @@ jobs:
       ISSUE: ${{ github.event.issue.number }}
       BRANCH: specpilot/issue-${{ github.event.issue.number }}
     steps:
+      # Labels added with github.token start no workflows, so spec:approved is
+      # added with the App token to start specpilot-implement.yml.
+      - name: Get a SpecPilot GitHub App token
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.SPECPILOT_APP_ID }}
+          private-key: ${{ secrets.SPECPILOT_APP_PRIVATE_KEY }}
+
       - name: Check out main
         uses: actions/checkout@v4
         with:
@@ -97,6 +106,8 @@ jobs:
           git push --force -u origin "$BRANCH"
 
       - name: Post the open questions and set the label
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           SPEC="specs/issue-${ISSUE}.md"
           URL="${{ github.server_url }}/${{ github.repository }}/blob/${BRANCH}/${SPEC}"
@@ -120,4 +131,4 @@ jobs:
           } > "$RUNNER_TEMP/comment.md"
 
           gh issue comment "$ISSUE" --body-file "$RUNNER_TEMP/comment.md"
-          gh issue edit "$ISSUE" --remove-label specpilot --add-label "$LABEL"
+          GH_TOKEN="$APP_TOKEN" gh issue edit "$ISSUE" --remove-label specpilot --add-label "$LABEL"

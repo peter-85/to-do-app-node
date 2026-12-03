@@ -34,6 +34,15 @@ jobs:
       BRANCH: specpilot/issue-${{ github.event.issue.number }}
       OUT: .specpilot-out
     steps:
+      # Labels added with github.token start no workflows, so spec:approved is
+      # added with the App token to start specpilot-implement.yml.
+      - name: Get a SpecPilot GitHub App token
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.SPECPILOT_APP_ID }}
+          private-key: ${{ secrets.SPECPILOT_APP_PRIVATE_KEY }}
+
       - name: Check out the spec branch
         uses: actions/checkout@v4
         with:
@@ -100,6 +109,8 @@ jobs:
           fi
 
       - name: Publish the result
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           SPEC="specs/issue-${ISSUE}.md"
           URL="${{ github.server_url }}/${{ github.repository }}/blob/${BRANCH}/${SPEC}"
@@ -130,7 +141,7 @@ jobs:
           QUESTIONS=$(awk '/^## Open questions/{f=1; next} /^## /{f=0} f' "$SPEC")
           if grep -q '^Status: approved' "$SPEC"; then
             STATUS="**Status: approved.** No blocking questions remain."
-            gh issue edit "$ISSUE" --remove-label spec:needs-input --add-label spec:approved
+            GH_TOKEN="$APP_TOKEN" gh issue edit "$ISSUE" --remove-label spec:needs-input --add-label spec:approved
           else
             STATUS="**Status: draft.** Blocking questions remain; please answer them in another reply."
           fi
