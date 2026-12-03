@@ -13,14 +13,15 @@ permissions:
   contents: read
   issues: write
 
-concurrency:
-  group: specpilot-issue-${{ github.event.issue.number }}
-  cancel-in-progress: false
-
 jobs:
   implement:
     if: github.event.label.name == 'spec:approved'
     runs-on: ubuntu-latest
+    # Job level, so runs whose job is skipped (other labels, other comments)
+    # don't join the group and cancel a pending run that has real work.
+    concurrency:
+      group: specpilot-issue-${{ github.event.issue.number }}
+      cancel-in-progress: false
     timeout-minutes: 45
 
     # Same database setup as your existing test job. Copy its values if they differ.
