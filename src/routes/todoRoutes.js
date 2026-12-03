@@ -12,10 +12,23 @@ router.get("/", async (req, res) => {
   res.json(todos);
 });
 
-router.post("/", async (req, res) => {
-  const { task } = req.body;
+// Returns the id as a number when it is a decimal integer from 1 to 2147483647
+// (the Postgres integer range), otherwise null. Checked before any database call.
+function parseId(raw) {
+  if (!/^\d+$/.test(raw)) return null;
+  const id = Number(raw);
+  return id >= 1 && id <= 2147483647 ? id : null;
+}
 
-  const dueDate = parseDueDate(req.body.dueDate);
+router.post("/", async (req, res) => {
+  const body = req.body ?? {};
+
+  const task = typeof body.task === "string" ? body.task.trim() : "";
+  if (!task) {
+    return res.status(400).json({ message: "Invalid task" });
+  }
+
+  const dueDate = parseDueDate(body.dueDate);
   if (dueDate === undefined) {
     return res.status(400).json({ message: "Invalid dueDate" });
   }
@@ -63,7 +76,10 @@ function parseTodoUpdate(body) {
 }
 
 router.put("/:id", async (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseId(req.params.id);
+  if (id === null) {
+    return res.status(400).json({ message: "Invalid id" });
+  }
 
   // Validate before the lookup, so the response reveals nothing about other users' todos
   const { changes, error } = parseTodoUpdate(req.body ?? {});
@@ -81,7 +97,10 @@ router.put("/:id", async (req, res) => {
 });
 
 router.delete("/:id", async (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseId(req.params.id);
+  if (id === null) {
+    return res.status(400).json({ message: "Invalid id" });
+  }
 
   const todo = await db.orm.public.Todo.where({ id, userId: req.userId }).delete();
 

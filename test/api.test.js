@@ -33,18 +33,22 @@ after(async () => {
 // --- helpers ---------------------------------------------------------------
 
 // `token` is sent as "Bearer <token>"; `authorization` sends a header value verbatim.
-async function call(method, path, { body, token, authorization } = {}) {
+// `rawBody` is sent as-is (for malformed JSON). The response includes `contentType`.
+async function call(method, path, { body, rawBody, token, authorization } = {}) {
   const headers = {};
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (body !== undefined || rawBody !== undefined) headers["Content-Type"] = "application/json";
   if (token) headers["Authorization"] = `Bearer ${token}`;
   if (authorization !== undefined) headers["Authorization"] = authorization;
-  const res = await fetch(baseUrl + path, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let payload;
+  if (rawBody !== undefined) payload = rawBody;
+  else if (body !== undefined) payload = JSON.stringify(body);
+  const res = await fetch(baseUrl + path, { method, headers, body: payload });
   const text = await res.text();
-  return { status: res.status, body: text ? JSON.parse(text) : undefined };
+  return {
+    status: res.status,
+    contentType: res.headers.get("content-type"),
+    body: text ? JSON.parse(text) : undefined,
+  };
 }
 
 function newCredentials() {
@@ -296,6 +300,97 @@ test("users cannot see, update or delete each other's todos", async () => {
   assert.equal(stillThere.completed, false);
   assert.equal(stillThere.task, "Alice's todo");
   assert.equal(stillThere.dueDate, "2029-06-01");
+});
+
+// --- bad input (#5) --------------------------------------------------------
+
+async function todoTasks(token) {
+  const list = await call("GET", "/todos", { token });
+  return list.body.map((t) => t.task);
+}
+
+test("POST /todos rejects a missing, non-string or blank task and creates nothing", async () => {
+  const user = await registerUser();
+  const before = await todoTasks(user.token);
+
+  const bodies = [{}, { task: "   " }, { task: "" }, { task: 5 }, { task: null }, { task: ["x"] }];
+  for (const body of bodies) {
+    const res = await call("POST", "/todos", { token: user.token, body });
+    assert.equal(res.status, 400, `body: ${JSON.stringify(body)}`);
+    assert.deepEqual(res.body, { message: "Invalid task" });
+    assert.match(res.contentType, /application\/json/);
+  }
+
+  // No body at all (no Content-Type) is also "Invalid task", not a crash
+  const noBody = await call("POST", "/todos", { token: user.token });
+  assert.equal(noBody.status, 400);
+  assert.deepEqual(noBody.body, { message: "Invalid task" });
+  assert.match(noBody.contentType, /application\/json/);
+
+  assert.deepEqual(await todoTasks(user.token), before);
+});
+
+test("POST /todos trims the task before storing it", async () => {
+  const user = await registerUser();
+  const res = await call("POST", "/todos", {
+    token: user.token,
+    body: { task: "  buy milk  " },
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.task, "buy milk");
+  assert.ok((await todoTasks(user.token)).includes("buy milk"));
+});
+
+test("PUT and DELETE return 400 Invalid id for ids that are not 1 to 2147483647", async () => {
+  const user = await registerUser();
+  const ids = ["abc", "1.5", "0", "-1", "2147483648", "1e3", " 1"];
+  for (const id of ids) {
+    const put = await call("PUT", `/todos/${encodeURIComponent(id)}`, {
+      token: user.token,
+      body: { completed: true },
+    });
+    assert.equal(put.status, 400, `PUT ${id}`);
+    assert.deepEqual(put.body, { message: "Invalid id" });
+    assert.match(put.contentType, /application\/json/);
+
+    const del = await call("DELETE", `/todos/${encodeURIComponent(id)}`, { token: user.token });
+    assert.equal(del.status, 400, `DELETE ${id}`);
+    assert.deepEqual(del.body, { message: "Invalid id" });
+    assert.match(del.contentType, /application\/json/);
+  }
+
+  // The boundary value is a valid id, so it is a 404 for this user, not a 400
+  const max = await call("DELETE", "/todos/2147483647", { token: user.token });
+  assert.equal(max.status, 404);
+});
+
+test("an invalid id is rejected before the body is checked", async () => {
+  const user = await registerUser();
+  const res = await call("PUT", "/todos/abc", { token: user.token, body: { task: "" } });
+  assert.equal(res.status, 400);
+  assert.deepEqual(res.body, { message: "Invalid id" });
+});
+
+test("a malformed JSON body returns 400 JSON Invalid JSON", async () => {
+  const user = await registerUser();
+  const res = await call("POST", "/todos", { token: user.token, rawBody: "{bad json" });
+  assert.equal(res.status, 400);
+  assert.deepEqual(res.body, { message: "Invalid JSON" });
+  assert.match(res.contentType, /application\/json/);
+});
+
+test("an unexpected error in a todo route returns 500 JSON and no stack trace", async (t) => {
+  const user = await registerUser();
+  t.mock.method(console, "error", () => {});
+  t.mock.method(db.orm.public.Todo, "where", () => {
+    throw new Error("database exploded");
+  });
+
+  const res = await call("GET", "/todos", { token: user.token });
+  assert.equal(res.status, 500);
+  assert.match(res.contentType, /application\/json/);
+  assert.deepEqual(res.body, { message: "Internal server error" });
+  assert.equal(console.error.mock.callCount(), 1);
 });
 
 // --- due dates (#12) -------------------------------------------------------
