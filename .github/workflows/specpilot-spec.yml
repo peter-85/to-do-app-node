@@ -15,14 +15,15 @@ permissions:
   issues: write
   id-token: write
 
-concurrency:
-  group: specpilot-issue-${{ github.event.issue.number }}
-  cancel-in-progress: false
-
 jobs:
   spec:
     if: github.event.label.name == 'specpilot'
     runs-on: ubuntu-latest
+    # Job level, so runs whose job is skipped (other labels, other comments)
+    # don't join the group and cancel a pending run that has real work.
+    concurrency:
+      group: specpilot-issue-${{ github.event.issue.number }}
+      cancel-in-progress: false
     timeout-minutes: 20
     env:
       GITHUB_TOKEN: ${{ github.token }} # for the plugin's MCP server
