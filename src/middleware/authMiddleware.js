@@ -15,19 +15,31 @@ const authMiddleware = async (req, res, next) => {
     return res.status(401).json({ message: "No token provided" });
   }
 
+  // A token that fails verification (or has no user id) is a 401.
+  let decoded;
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET); // Verify the token using the secret key
-
-    const user = await db.orm.public.User.select("id").first({ id: decoded.id });
-    if (!user) {
-      return res.status(401).json({ message: "Invalid token" });
-    }
-
-    req.userId = user.id; // Attach the user ID to the request object for further use
-    next(); // Call the next middleware or route handler
+    decoded = jwt.verify(token, process.env.JWT_SECRET); // Verify the token using the secret key
   } catch (error) {
     return res.status(401).json({ message: "Invalid token" });
   }
+  if (!decoded || typeof decoded !== "object" || !Number.isInteger(decoded.id)) {
+    return res.status(401).json({ message: "Invalid token" });
+  }
+
+  // A failed database lookup is a server error, not a bad token.
+  let user;
+  try {
+    user = await db.orm.public.User.select("id").first({ id: decoded.id });
+  } catch (error) {
+    console.error("Auth user lookup failed:", error);
+    return res.status(503).json({ message: "Internal server error" });
+  }
+  if (!user) {
+    return res.status(401).json({ message: "Invalid token" });
+  }
+
+  req.userId = user.id; // Attach the user ID to the request object for further use
+  next(); // Call the next middleware or route handler
 };
 
 export default authMiddleware;

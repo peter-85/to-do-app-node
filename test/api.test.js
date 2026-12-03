@@ -5,6 +5,7 @@ import "dotenv/config";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import jwt from "jsonwebtoken";
 
 if (!process.env.DATABASE_URL_TEST) {
   throw new Error("Set DATABASE_URL_TEST (in .env locally) to run the tests");
@@ -222,6 +223,40 @@ test("malformed Authorization headers return 401", async () => {
     assert.equal(res.status, 401, `header: ${authorization}`);
     assert.deepEqual(res.body, { message: "Invalid token" });
   }
+});
+
+test("an expired token returns 401 Invalid token", async () => {
+  const user = await registerUser();
+  const { id } = jwt.decode(user.token);
+  const expired = jwt.sign(
+    { id, exp: Math.floor(Date.now() / 1000) - 60 },
+    process.env.JWT_SECRET,
+  );
+  const res = await call("GET", "/todos", { token: expired });
+  assert.equal(res.status, 401);
+  assert.deepEqual(res.body, { message: "Invalid token" });
+});
+
+test("a token for a user that no longer exists returns 401 Invalid token", async () => {
+  const missing = jwt.sign({ id: 2147483647 }, process.env.JWT_SECRET);
+  const res = await call("GET", "/todos", { token: missing });
+  assert.equal(res.status, 401);
+  assert.deepEqual(res.body, { message: "Invalid token" });
+});
+
+test("a database error during the user lookup returns 503 and no error details", async (t) => {
+  const user = await registerUser();
+  const logged = t.mock.method(console, "error", () => {});
+  t.mock.method(db.orm.public.User, "select", () => {
+    throw new Error("database exploded");
+  });
+
+  const res = await call("GET", "/todos", { token: user.token });
+  assert.equal(res.status, 503);
+  assert.deepEqual(res.body, { message: "Internal server error" });
+  assert.equal(JSON.stringify(res.body).includes("database exploded"), false);
+  assert.equal(logged.mock.callCount(), 1);
+  assert.equal(logged.mock.calls[0].arguments.at(-1).message, "database exploded");
 });
 
 // --- todos -----------------------------------------------------------------
