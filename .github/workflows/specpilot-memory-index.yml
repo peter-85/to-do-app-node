@@ -1,0 +1,51 @@
+name: SpecPilot memory index
+
+# Keeps project memory up to date: re-indexes specs, merged PRs, review reports
+# and closed issues whenever main changes or an issue is closed.
+# Only new or changed chunks are embedded, so a typical run costs a few hundred tokens.
+
+on:
+  push:
+    branches: [main]
+  issues:
+    types: [closed]
+  workflow_dispatch: # run by hand from the Actions tab
+
+# Read-only: the indexer only reads this repository through the GitHub API.
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+# A merge fires both "push" and "issues closed". Each run indexes everything,
+# so a newer run can safely replace one that's still going.
+concurrency:
+  group: specpilot-memory-index
+  cancel-in-progress: true
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      MEMORY_DATABASE_URL: ${{ secrets.MEMORY_DATABASE_URL }}
+      VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}
+    steps:
+      # The indexer is bundled into one file (packages/memory/dist/index-repo.mjs,
+      # built with `pnpm --filter @spec-pilot/memory memory:build` and committed),
+      # so CI fetches only that folder and needs no install.
+      - name: Get the SpecPilot indexer
+        uses: actions/checkout@v4
+        with:
+          repository: peter-85/spec-pilot
+          sparse-checkout: packages/memory/dist
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # Reads GITHUB_TOKEN, MEMORY_DATABASE_URL and VOYAGE_API_KEY from the env above.
+      - name: Index ${{ github.repository }}
+        run: node packages/memory/dist/index-repo.mjs "${{ github.repository }}"
