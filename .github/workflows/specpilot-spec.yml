@@ -28,6 +28,8 @@ jobs:
     env:
       GITHUB_TOKEN: ${{ github.token }} # for the plugin's MCP server
       GH_TOKEN: ${{ github.token }} # for the gh CLI
+      MEMORY_DATABASE_URL: ${{ secrets.MEMORY_DATABASE_URL }}
+      VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}
       ISSUE: ${{ github.event.issue.number }}
       BRANCH: specpilot/issue-${{ github.event.issue.number }}
     steps:
@@ -69,7 +71,7 @@ jobs:
           claude_args: |
             --model ${{ contains(github.event.issue.labels.*.name, 'model:haiku') && 'claude-haiku-5-5' || 'claude-sonnet-5-5' }}
             --max-turns 25
-            --allowedTools "Read,Grep,Glob,Write,Edit,Bash(gh issue view:*),Bash(git remote get-url:*)"
+            --allowedTools "Read,Grep,Glob,Write,Edit,Bash(gh issue view:*),Bash(git remote get-url:*),mcp__plugin_specpilot_specpilot-memory"
 
       - name: Report cost
         if: always()
