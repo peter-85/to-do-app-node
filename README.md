@@ -258,8 +258,8 @@ accepted for backward compatibility, for now.
 | `POST`   | `/auth/register` | No   | `{ username, password }`      | `201`   | Returns `{ token }`; also creates the user's first todo |
 | `POST`   | `/auth/login`    | No   | `{ username, password }`      | `200`   | Returns `{ token }`                  |
 | `GET`    | `/todos`         | Yes  | —                             | `200`   | Returns only the caller's todos      |
-| `POST`   | `/todos`         | Yes  | `{ task, dueDate? }`          | `200`   | Creates a todo for the caller        |
-| `PUT`    | `/todos/:id`     | Yes  | `{ task?, dueDate?, completed? }` | `200` | Updates only the fields sent; `404` if the todo is not the caller's |
+| `POST`   | `/todos`         | Yes  | `{ task, dueDate? }`          | `200`   | Creates a todo for the caller; `409` `Todo already exists` if the caller already has a todo with the same trimmed `task` |
+| `PUT`    | `/todos/:id`     | Yes  | `{ task?, dueDate?, completed? }` | `200` | Updates only the fields sent; `404` if the todo is not the caller's; `409` `Todo already exists` if renaming to a `task` the caller already has |
 | `DELETE` | `/todos/:id`     | Yes  | —                             | `200`   | `404` if the todo is not the caller's |
 
 `PUT /todos/:id` needs at least one of `task`, `dueDate` and `completed`, and returns `400`
