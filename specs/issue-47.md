@@ -1,6 +1,6 @@
 # Spec: #47 Duplicate todo titles are allowed for the same user
 
-Status: draft
+Status: approved
 Issue: https://github.com/peter-85/to-do-app-node/issues/47
 
 ## Goal
@@ -9,13 +9,14 @@ A user cannot have two todos with the same task text. `POST /todos` and `PUT /to
 
 ## Requirements
 
-- `Todo` gets a unique constraint on the pair `(userId, task)` in `src/prisma/contract.prisma`, and `contract.json` and `contract.d.ts` are regenerated and committed with it.
-- A migration that adds the constraint is planned and committed under `migrations/`.
+- `Todo` gets a unique constraint on the pair `(userId, task)` in `src/prisma/contract.prisma`, and `contract.json` and `contract.d.ts` are regenerated and committed with it. The constraint applies to completed and open todos alike.
+- A migration that adds the constraint is planned and committed under `migrations/`. The migration does not delete or rename existing rows. Before deploying, check the production and Render databases for existing duplicate `(userId, task)` rows and report the count; if any exist, fix them by hand first.
 - `POST /todos` with a `task` that the same user already has returns `409` with `{ "message": "Todo already exists" }` and creates nothing.
 - `PUT /todos/:id` that would rename a todo to a `task` the same user already has returns `409` with `{ "message": "Todo already exists" }` and changes nothing.
 - The duplicate check is by the database constraint (Postgres `sqlState` `23505`), not by a separate lookup before the write.
 - Two different users may each have a todo with the same `task`.
 - The uniqueness compares the trimmed `task` that is stored, so `"Buy milk"` and `"  Buy milk "` count as the same todo.
+- The uniqueness is case-sensitive, so `"Buy milk"` and `"buy milk"` are different todos.
 - The `409` for duplicates is only returned for `23505` errors on the todo write; any other database error keeps the existing handling.
 - Every todo query stays scoped by `userId: req.userId`.
 - The README API table documents the `409` for `POST /todos` and `PUT /todos/:id`.
@@ -40,8 +41,8 @@ A user cannot have two todos with the same task text. `POST /todos` and `PUT /to
 
 ## Out of scope
 
-- Case-insensitive uniqueness (see open question Q2 for the default).
-- Merging or deleting existing duplicate todos for users, unless Q1 decides it.
+- Case-insensitive uniqueness (decided in Q2: case-sensitive).
+- Merging or deleting existing duplicate todos for users (decided in Q1: the migration does not do it; duplicates are fixed by hand).
 - Frontend changes to show the new message beyond what the existing error handling already does.
 - Uniqueness across users or across the whole table.
 - Changing the `completed` or `dueDate` behavior.
@@ -57,26 +58,21 @@ A user cannot have two todos with the same task text. `POST /todos` and `PUT /to
 
 ## Open questions
 
-- **Q1:** The existing database may already contain duplicate `(userId, task)` rows. Adding the constraint fails on those rows. Should the migration remove or rename the older duplicates, or should it stop and be fixed by hand?
-  - Proposed: Stop and fix by hand before deploying, do not delete user data automatically. Check for duplicates on the production and Render databases first and report the count.
-  - Blocking: yes
-
-- **Q2:** Is the uniqueness case-sensitive? `Buy milk` and `buy milk` are different under a plain Postgres unique constraint.
-  - Proposed: Case-sensitive, matching the constraint as written in the issue. Case-insensitive uniqueness would need a lower-cased column or an expression index, which is a larger change.
-  - Blocking: yes
-
-- **Q3:** Should a completed todo block a new todo with the same text? The constraint covers all rows, including completed ones.
-  - Proposed: Yes, the constraint ignores `completed`, as in the issue's suggested fix. Re-adding a finished item means un-completing the old one.
-  - Blocking: yes
-
-- **Q4:** Should the `409` message be `Todo already exists`, following the `Username already taken` pattern?
-  - Proposed: `{ "message": "Todo already exists" }`, by analogy with the username `409` (spec #3).
-  - Blocking: no
-
-- **Q5:** Should a duplicate `PUT` (rename to an existing title) return `409`, or be treated as a no-op?
-  - Proposed: `409`, so the client sees that the rename did not happen. The issue says renaming to another todo's title is also a problem.
-  - Blocking: yes
+_None._
 
 ## Decisions
 
-_None yet._
+- **Existing duplicate `(userId, task)` rows: what should the migration do?**
+  Stop and fix by hand before deploying; do not delete user data automatically. Check for duplicates on the production and Render databases first and report the count. Decided by user, 2026-12-19.
+
+- **Is the uniqueness case-sensitive?**
+  Yes, case-sensitive, matching the constraint as written in the issue. Decided by user, 2026-12-19.
+
+- **Should a completed todo block a new todo with the same text?**
+  Yes, the constraint ignores `completed`; re-adding a finished item means un-completing the old one. Decided by user, 2026-12-19.
+
+- **Message for the duplicate `409`?**
+  `{ "message": "Todo already exists" }`, by analogy with the username `409` (spec #3). Decided by user, 2026-12-19.
+
+- **Should a duplicate `PUT` (rename to an existing title) return `409` or be a no-op?**
+  `409`, so the client sees that the rename did not happen. Decided by user, 2026-12-19.
