@@ -124,8 +124,16 @@ jobs:
           fi
           test -n "$(git log --oneline "origin/${BRANCH}..HEAD")" || { echo "No commits were made."; exit 1; }
 
-      - name: Re-run the tests (trust, but verify)
-        run: npm test
+      # The agent's own test runs can leave rows behind that block a new
+      # constraint, so verify on a fresh database with the committed
+      # migrations, like the test job in prisma-deploy.yml.
+      - name: Re-run the tests on a fresh database (trust, but verify)
+        run: |
+          psql "postgres://postgres:postgres@localhost:5432/postgres" \
+            -c "DROP DATABASE IF EXISTS todo_test WITH (FORCE)" \
+            -c "CREATE DATABASE todo_test"
+          npx prisma db migrate --db "$DATABASE_URL_TEST"
+          npm test
 
       - name: Push and open the pull request
         env:
