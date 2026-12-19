@@ -33,13 +33,21 @@ router.post("/", async (req, res) => {
     return res.status(400).json({ message: "Invalid dueDate" });
   }
 
-  const todo = await db.orm.public.Todo.create({
-    task,
-    dueDate,
-    userId: req.userId,
-  });
+  try {
+    const todo = await db.orm.public.Todo.create({
+      task,
+      dueDate,
+      userId: req.userId,
+    });
 
-  res.json(todo);
+    res.json(todo);
+  } catch (error) {
+    // 23505 = unique violation on (userId, task): the caller already has this todo
+    if (error?.sqlState === "23505") {
+      return res.status(409).json({ message: "Todo already exists" });
+    }
+    throw error;
+  }
 });
 
 // Validates a PUT body. Returns { changes } with only the fields that were sent,
@@ -87,7 +95,16 @@ router.put("/:id", async (req, res) => {
     return res.status(400).json({ message: error });
   }
 
-  const todo = await db.orm.public.Todo.where({ id, userId: req.userId }).update(changes);
+  let todo;
+  try {
+    todo = await db.orm.public.Todo.where({ id, userId: req.userId }).update(changes);
+  } catch (error) {
+    // 23505 = unique violation on (userId, task): renaming to a task the caller already has
+    if (error?.sqlState === "23505") {
+      return res.status(409).json({ message: "Todo already exists" });
+    }
+    throw error;
+  }
 
   if (!todo) {
     return res.status(404).json({ message: "Todo not found" });

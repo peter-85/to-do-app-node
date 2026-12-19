@@ -233,7 +233,14 @@
                   "id"
                 ]
               },
-              "uniques": []
+              "uniques": [
+                {
+                  "columns": [
+                    "userId",
+                    "task"
+                  ]
+                }
+              ]
             },
             "User": {
               "columns": {
@@ -278,7 +285,7 @@
         "kind": "postgres-schema"
       }
     },
-    "storageHash": "d3088eb2232fe22613f750a5738c02c042be255229cad742ed1865b676464d93"
+    "storageHash": "33465206c9b6bae8b75dafdd5049200720b94ef26803ff4a8b08dd280b97149b"
   },
   "capabilities": {
     "postgres": {

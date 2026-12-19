@@ -606,3 +606,66 @@ test("PUT rejects invalid values with 400 and changes nothing", async () => {
   assert.equal(after.dueDate, "2029-01-01");
   assert.equal(after.completed, false);
 });
+
+// --- duplicate tasks (#47) -------------------------------------------------
+
+test("POST /todos rejects a task the same user already has, with 409, and creates nothing", async () => {
+  const user = await registerUser();
+  await createTodo(user.token, { task: "Buy milk" });
+  // Completed todos count too: the constraint ignores `completed`
+  const { body: done } = await createTodo(user.token, { task: "Pay rent" });
+  await updateTodo(user.token, done.id, { completed: true });
+  const before = await todoTasks(user.token);
+
+  const dup = await createTodo(user.token, { task: "Buy milk", dueDate: "2030-01-01" });
+  assert.equal(dup.status, 409);
+  assert.deepEqual(dup.body, { message: "Todo already exists" });
+
+  const dupCompleted = await createTodo(user.token, { task: "Pay rent" });
+  assert.equal(dupCompleted.status, 409);
+  assert.deepEqual(dupCompleted.body, { message: "Todo already exists" });
+
+  assert.deepEqual(await todoTasks(user.token), before);
+});
+
+test("PUT /todos/:id rejects renaming to a task the same user already has, with 409, and keeps the old text", async () => {
+  const user = await registerUser();
+  await createTodo(user.token, { task: "Walk dog" });
+  const { body: other } = await createTodo(user.token, { task: "Feed cat" });
+
+  const res = await updateTodo(user.token, other.id, { task: "Walk dog" });
+  assert.equal(res.status, 409);
+  assert.deepEqual(res.body, { message: "Todo already exists" });
+  assert.equal((await getTodo(user.token, other.id)).task, "Feed cat");
+
+  // Renaming a todo to its own current text is not a duplicate
+  const same = await updateTodo(user.token, other.id, { task: "Feed cat" });
+  assert.equal(same.status, 200);
+  assert.equal(same.body.task, "Feed cat");
+});
+
+test("two different users can each have a todo with the same task", async () => {
+  const alice = await registerUser();
+  const bob = await registerUser();
+  const a = await createTodo(alice.token, { task: "Shared text" });
+  const b = await createTodo(bob.token, { task: "Shared text" });
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.equal(a.body.task, "Shared text");
+  assert.equal(b.body.task, "Shared text");
+});
+
+test("duplicates are compared on the trimmed task and are case-sensitive", async () => {
+  const user = await registerUser();
+  await createTodo(user.token, { task: "Buy milk" });
+
+  // Only surrounding whitespace differs, and the trimmed text is what is stored
+  const padded = await createTodo(user.token, { task: "  Buy milk " });
+  assert.equal(padded.status, 409);
+  assert.deepEqual(padded.body, { message: "Todo already exists" });
+
+  // Different letter case is a different todo
+  const lower = await createTodo(user.token, { task: "buy milk" });
+  assert.equal(lower.status, 200);
+  assert.equal(lower.body.task, "buy milk");
+});
